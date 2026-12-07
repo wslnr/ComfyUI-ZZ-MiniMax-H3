@@ -1,9 +1,9 @@
 """
 JZL MiniMax H3 — 海螺H3视频参数节点
 ====================================
-从 XB_ToolBox 的 XB_HailuoH3VideoParams 搬运，去掉帧率设置与输出端口。
+从 XB_ToolBox 的 XB_HailuoH3VideoParams 搬运，新增可配置 FPS 输出端口。
 分辨率公式复刻官方 ResolutionSelector（MP×1024² → sqrt → round/multiple）。
-时间调节（步长 0.5 秒），帧数按 MiniMax H3 固定 24fps 自动推算。
+时间调节（步长 0.5 秒），帧数按用户指定 FPS（默认 24）自动推算。
 duration 与「剧本与镜头处理器」的 segment_duration 通过前端 JS 双向联动。
 """
 
@@ -39,6 +39,8 @@ class JZL_HailuoH3VideoParams:
                     "default": 8, "min": 4, "max": 60, "step": 1,
                     "tooltip": "视频时长 (秒), MiniMax H3 支持 4–60 秒。与「剧本与镜头处理器」的每段视频时长联动"
                 }),
+                "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.001,
+                    "tooltip": "目标播放 FPS；无输入视频时可手动指定，默认 24。"}),
                 "scale_factor": ("FLOAT", {
                     "default": 1.0, "min": 1.0, "max": 5.0, "step": 0.1,
                     "tooltip": "参考图放大系数 — 接入「MiniMax H3 参考编码」的参考值放大"
@@ -86,6 +88,8 @@ class JZL_HailuoH3VideoParamsPro:
                     "default": 8, "min": 4, "max": 60, "step": 1,
                     "tooltip": "视频时长 (秒), MiniMax H3 支持 4–60 秒。与「剧本与镜头处理器」的每段视频时长联动"
                 }),
+                "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.001,
+                    "tooltip": "目标播放 FPS；无输入视频时可手动指定，默认 24。"}),
                 "scale_factor": ("FLOAT", {
                     "default": 1.0, "min": 1.0, "max": 5.0, "step": 0.1,
                     "tooltip": "参考图放大系数 — 接入「MiniMax H3 参考编码」的参考值放大"
