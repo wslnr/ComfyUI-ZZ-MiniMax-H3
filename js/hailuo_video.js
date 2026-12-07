@@ -37,6 +37,7 @@ app.registerExtension({
 
                 const wDisp = node.widgets.find(w => w.name === "frames_display");
                 const wDur = node.widgets.find(w => w.name === "duration");
+                const wFPS = node.widgets.find(w => w.name === "fps");
                 const wRatio = node.widgets.find(w => w.name === "aspect_ratio");
                 const wMP = node.widgets.find(w => w.name === "megapixels");
                 const wMul = node.widgets.find(w => w.name === "multiple");
@@ -63,9 +64,10 @@ app.registerExtension({
                 const calcW = Math.round((wr * sc) / mul) * mul;
                 const calcH = Math.round((hr * sc) / mul) * mul;
 
-                // ── 帧数：时长(秒) × 24fps，吸附 17k+5 网格 ──
+                // ── 帧数：时长 × 目标 FPS，吸附 17k+5 网格 ──
                 const dur = Math.max(4, Math.min(60, Math.round(Number(wDur.value)) || 8));
-                const base = Math.max(5, Math.round(dur * 24));
+                const fps = Math.max(1, Math.min(120, Number(wFPS?.value) || 24));
+                const base = Math.max(5, Math.round(dur * fps));
                 const frames = base + (((5 - (base % 17)) + 17) % 17);
 
                 const resText = `${calcW} × ${calcH}`;
