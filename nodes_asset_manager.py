@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import tempfile
 import logging
+from fractions import Fraction
 
 import torch
 import torchaudio
@@ -995,7 +996,7 @@ def _encode_ref_to_video(clip, vae, audio_vae, prompt, width, height, length,
     """
     _check_official_drift()
     _assert_vae_roles(vae, audio_vae)
-    latent, frame_count = _empty_av_latent(width, height, length)
+    latent, frame_count = _empty_av_latent(width, height, length, fps=ref_video_fps)
 
     names = slot_names or {}
     _in_names = list(names.get("image") or [])
@@ -1069,7 +1070,7 @@ def _encode_ref_to_video(clip, vae, audio_vae, prompt, width, height, length,
         # 时间戳按抽帧后的真实帧率算 → 覆盖的时长不变。
         # 注意：DiT 看到的参考视频仍是**全部帧**（ref_blocks 里的 latent），这里只影响文本编码的视觉通路。
         _fps = float(ref_video_fps or 24.0)
-        _stride = max(1, int(round(24.0 / 2.0)))
+        _stride = max(1, int(round(_fps / 2.0)))
         if frames.shape[0] >= 4:      # 兜底：至少留 4 张，别让短窗口只剩 1~2 张
             _stride = min(_stride, max(1, int(frames.shape[0]) // 4))
         sample_idx = list(range(0, frames.shape[0], _stride))
@@ -3050,7 +3051,7 @@ def _save_segment_mp4_pyav(img, wf_fit, wf_sr, path, fps=VIDEO_FPS, keep_wav=Non
     import numpy as np
 
     T, H, W = int(img.shape[0]), int(img.shape[1]), int(img.shape[2])
-    fps = int(fps or VIDEO_FPS)
+    fps = Fraction(str(fps or VIDEO_FPS)).limit_denominator(1001)
     if wf_fit is not None and keep_wav:
         try:
             _write_wav(wf_fit, wf_sr, keep_wav)
@@ -3443,10 +3444,11 @@ def _parse_duration_spec(duration):
     return (lo, hi, f'{int(lo)}~{int(hi)} 秒区间（每段按剧情弧线给实际秒数，写进各段 **时长**）')
 
 
-def _resolve_length(duration):
-    """时长（秒）→ 24fps 帧数 → 对齐 17k+5。"""
+def _resolve_length(duration, fps=VIDEO_FPS):
+    """时长（秒）→ 指定播放帧率对应的帧数 → 对齐 17k+5。"""
     duration = float(duration or 8)
-    return align_frame_count(max(5, round(duration * 24)))
+    fps = float(fps or VIDEO_FPS)
+    return align_frame_count(max(5, round(duration * fps)))
 
 
 def _resolve_seed(seed_mode, base_seed, index):
