@@ -3192,6 +3192,7 @@ def _save_segment_mp4(image, audio, out_dir, index, story_name="story", counter=
     """
     if image is None:
         raise ValueError("图像为空，无法落盘")
+    fps = Fraction(str(fps or VIDEO_FPS)).limit_denominator(1001)
     img = image.detach().cpu().float().clamp(0.0, 1.0).mul(255.0).to(torch.uint8).numpy()
     T, H, W, C = img.shape
     if C >= 4:
