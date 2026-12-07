@@ -38,41 +38,38 @@ _MOD = _load_mod()
 
 @unittest.skipIf(_MOD is None or torch is None, "需要 ComfyUI 环境才能加载 nodes_character_swap")
 class SourceFpsTest(unittest.TestCase):
-    """源片不是 24fps 时，用原声真实时长反推帧率并升/降帧到 24fps（时长不变）。"""
+    """验证源 FPS 解析、帧数保留与音频切片使用同一时间轴。"""
 
     @staticmethod
     def _aud(sec, sr=32000):
         return {"waveform": torch.zeros(1, 2, int(sec * sr)), "sample_rate": sr}
 
-    def test_detect_common_rates(self):
-        A = _MOD._detect_source_fps
+    def test_explicit_fps_takes_precedence(self):
+        fps, dur = _MOD._detect_source_fps(300, self._aud(10.0), requested_fps=29.97)
+        self.assertAlmostEqual(fps, 29.97, places=3)
+        self.assertAlmostEqual(dur, 10.0, places=3)
+
+    def test_infer_fps_from_matching_audio(self):
         for frames, sec, want in ((120, 10.0, 12.0), (240, 10.0, 24.0),
                                   (300, 10.0, 30.0), (240, 8.0, 30.0)):
-            fps, dur = A(frames, self._aud(sec))
-            self.assertAlmostEqual(fps, want, places=3, msg=f"{frames}帧/{sec}秒")
+            fps, dur = _MOD._detect_source_fps(frames, self._aud(sec))
+            self.assertAlmostEqual(fps, want, places=3)
             self.assertAlmostEqual(dur, sec, places=3)
 
-    def test_fallback_without_audio(self):
+    def test_fallback_without_audio_or_explicit_fps(self):
         fps, dur = _MOD._detect_source_fps(120, None)
         self.assertEqual(fps, 24.0)
         self.assertIsNone(dur)
 
-    def test_unusual_rate_falls_back(self):
-        fps, _ = _MOD._detect_source_fps(73, self._aud(10.0))
-        self.assertEqual(fps, 24.0)
+    def test_audio_slice_uses_source_fps(self):
+        audio = self._aud(10.0)
+        one_second = _MOD._slice_audio(audio, 30, 30, fps=30.0)
+        self.assertEqual(int(one_second["waveform"].shape[-1]), 32000)
 
-    def test_resample_keeps_duration(self):
-        R = _MOD._resample_to_24
-        src = torch.arange(120, dtype=torch.float32).reshape(120, 1, 1, 1)
-        out = R(src, 12.0)
-        self.assertEqual(int(out.shape[0]), 240)
-        for i in (0, 1, 2, 3, 119, 239):
-            self.assertEqual(int(out[i, 0, 0, 0]), min(119, int(i * 12.0 / 24.0)))
-        # 30fps → 24fps 是降帧
-        self.assertEqual(int(R(torch.zeros(300, 2, 2, 3), 30.0).shape[0]), 240)
-        # uint8 缓存也能重采样
-        u8 = R(torch.zeros(120, 8, 8, 3, dtype=torch.uint8), 12.0)
-        self.assertEqual((u8.dtype, int(u8.shape[0])), (torch.uint8, 240))
+    def test_segment_length_uses_requested_fps_and_grid(self):
+        frames = _MOD._resolve_length(10.0, fps=30.0)
+        self.assertEqual(frames % 17, 5)
+        self.assertGreaterEqual(frames, 300)
 
 
 if __name__ == "__main__":
