@@ -190,16 +190,17 @@ export function ensureSkillDescs(onReady) {
 export const SWAP_SEGMENT_OPTIONS = Array.from({ length: 17 }, (_, i) => `固定${i + 4}秒`);
 export const SWAP_AUDIO_OPTIONS = ["保留原声（推荐）", "使用生成音轨", "静音"];
 export const SWAP_WINDOW_OPTIONS = [
-    { value: 5, label: "5 帧（≈0.21s，最少）" },
-    { value: 22, label: "22 帧（≈0.92s，推荐）" },
-    { value: 39, label: "39 帧（≈1.63s）" },
-    { value: 56, label: "56 帧（≈2.33s，最多）" },
+    { value: 5, label: "5 帧（最少）" },
+    { value: 22, label: "22 帧（推荐）" },
+    { value: 39, label: "39 帧" },
+    { value: 56, label: "56 帧（最多）" },
 ];
 
-export function swapFrameLen(segmentText) {
-    // 与后端 _resolve_length 同规则：秒 → 24fps 帧数 → 吸附到 17k+5
+export function swapFrameLen(segmentText, fps = 24) {
+    // 与后端 _resolve_length 同规则：秒 × 当前源 FPS → 吸附到模型 17k+5 网格
+    const rate = Math.max(1, Number(fps) || 24);
     const m = String(segmentText || "").match(/(\d+(?:\.\d+)?)/);
-    let n = m ? Math.max(5, Math.round(parseFloat(m[1]) * 24)) : 124;
+    let n = m ? Math.max(5, Math.round(parseFloat(m[1]) * rate)) : Math.round(5 * rate);
     while (n % 17 !== 5) n += 1;
     return n;
 }
@@ -240,9 +241,10 @@ export function renderSwapVideoParamsPanel(c, s, node) {
     const segHint = el("div", "font-size:11px;color:var(--descrip-text,var(--jz-text-dim));margin:-4px 0 10px 172px;line-height:1.7;", "");
     c.append(segHint);
     const showSegLen = () => {
-        const f = swapFrameLen(gp.segment || "固定5秒");
-        segHint.textContent = `单窗口一次生成上限 ${f} 帧 = ${(f / 24).toFixed(2)} 秒（自动对齐到模型支持的帧数）。`
-            + "\n显存小就调小（4 秒），显存大可以调大（10~15 秒）；整片会自动切成若干个这么长的窗口，且只采样一次。";
+        const sourceFps = Number(node?.widgets?.find(w => w.name === "source_fps")?.value) || 24;
+        const f = swapFrameLen(gp.segment || "固定5秒", sourceFps);
+        segHint.textContent = `单窗口一次生成上限 ${f} 帧 = ${(f / sourceFps).toFixed(2)} 秒（按 ${sourceFps.toFixed(3)}fps 计算并对齐到 17k+5）。`
+            + "\n源 FPS 可连接加载视频节点的 FPS 输出；未连接时后端优先按原声时长估算，无原声则默认 24fps。显存小就调小段长，整片会自动切窗且只采样一次。";
     };
     showSegLen();
 
@@ -915,7 +917,7 @@ export function renderSwapPromptPanel(c, s, d, node) {
     const h = (txt) => body.append(el("div", "margin:12px 0 6px;font-size:13px;font-weight:700;color:var(--jz-warn);", txt));
 
     h("① 接线");
-    p("源视频 ← 「加载视频 / GetVideoComponents」的 IMAGE 输出（按 24fps 解释。源片不是 24fps 时，节点会用原声真实时长自动反推帧率并升/降帧，时长不变）。");
+    p("源视频 ← 「加载视频 / GetVideoComponents」的 IMAGE 输出；另将该节点的 FPS 输出接到 source_fps。未接 FPS 时，后端尝试用同片原声时长估算；无原声则默认 24fps。源帧不会被重采样。");
     p("源视频原声 ← 同一条时间轴上的 AUDIO。它不参与参考编码，只在「声音来源 = 使用原声」时按帧号切给每段落盘。");
     p("参考音频 ← 「声音来源 = 参考音频」时接这里：它会被编码成 <Audio 1> 的参考块，"
         + "模型据此生成同音色的音轨并按它的时序对口型（需「音频VAE」+ ref2va 变体模型）。");
@@ -1300,8 +1302,9 @@ export function setupSwapNode(self) {
         const canvasTxt = ar.startsWith("跟随源片")
             ? `画布·${Number(gp.megapixels ?? 0.4).toFixed(2)}MP`
             : (() => { const [W, H] = jzlCalcResolution(ar, Number(gp.megapixels ?? 0.4)); return `${W}×${H}`; })();
-        const f = swapFrameLen(gp.segment || "固定5秒");
-        const secPerSeg = `${Math.round(f / 24)}秒/每段`;
+        const sourceFps = Number(node?.widgets?.find(w => w.name === "source_fps")?.value) || 24;
+        const f = swapFrameLen(gp.segment || "固定5秒", sourceFps);
+        const secPerSeg = `${(f / sourceFps).toFixed(1)}秒/每段`;
         // 声音来源：直接显示面板里选的那一项，一眼知道成片有没有声音、是谁的声音
         const _am = String(gp.audio_mode || "使用原声");
         const audioTxt = _am;
