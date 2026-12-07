@@ -3,7 +3,7 @@
  * ==============================
  * frames_display 实时显示「分辨率 × 分辨率 | 估算帧数」，
  * 复刻官方 ResolutionSelector 分辨率公式（MP × 1024² → sqrt → round/multiple），
- * 帧数按 MiniMax H3 固定 24fps 吸附 17k+5 网格推算。
+ * 帧数按用户指定 FPS（默认 24）吸附到模型 17k+5 网格。
  */
 
 import { app } from "../../scripts/app.js";
