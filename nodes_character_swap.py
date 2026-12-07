@@ -1688,13 +1688,13 @@ def _decode_chunk(vae, audio_vae, samples, chunk, sample_decode=None, skip_audio
     if drop:
         image = image[drop:]
     if audio is not None and audio.get("waveform") is not None:
-        audio = _crop_audio_frames(audio, image.shape[0], fps=fps)
         if drop:
             sr = int(audio.get("sample_rate", 32000))
             wf = audio["waveform"]
             x0 = int(round(drop / float(fps or VIDEO_FPS) * sr))
             audio = dict(audio)
             audio["waveform"] = wf[..., x0:]
+        audio = _crop_audio_frames(audio, image.shape[0], fps=fps)
     if image.shape[0] > keep:
         image = image[:keep]
     return image, audio
