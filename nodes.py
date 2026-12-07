@@ -36,9 +36,9 @@ def video_latent_t(frame_count):
     return 2 if frame_count <= 5 else ((frame_count - 5) // 17) * 5 + 2
 
 
-def temporal_shape(length):
+def temporal_shape(length, fps=FPS):
     frame_count = align_frame_count(max(5, length))
-    duration = frame_count / FPS
+    duration = frame_count / max(1e-6, float(fps or FPS))
     return frame_count, video_latent_t(frame_count), round(duration * AUDIO_LATENT_FPS)
 
 
@@ -63,8 +63,8 @@ def _resize(image, width, height, crop):
     return samples.movedim(1, -1)
 
 
-def _empty_av_latent(width, height, length, batch_size=1):
-    frame_count, latent_t, audio_t = temporal_shape(length)
+def _empty_av_latent(width, height, length, batch_size=1, fps=FPS):
+    frame_count, latent_t, audio_t = temporal_shape(length, fps=fps)
     video = torch.zeros([batch_size, 24, latent_t, height // 16, width // 16],
                         device=comfy.model_management.intermediate_device())
     audio = torch.zeros([batch_size, 32, 2, audio_t],
