@@ -1088,37 +1088,26 @@ _SOURCE_FPS_CANDIDATES = (8.0, 10.0, 12.0, 15.0, 16.0, 20.0, 23.976, 24.0, 25.0,
                           29.97, 30.0, 48.0, 50.0, 59.94, 60.0)
 
 
-def _detect_source_fps(n_frames, source_audio, tol=0.03):
-    """用原声真实时长反推源视频帧率，返回 (fps, 原声秒数)。
+def _detect_source_fps(n_frames, source_audio, requested_fps=0.0):
+    """解析源 FPS：显式输入优先；未提供时用同片原声时长估算；再退回 24fps。
 
-    模型的时间轴固定按 24fps 解释帧数，所以 12fps 的 10 秒视频（120 帧）会被当成 5 秒。
-    有了原声的真实秒数就能反推：120 帧 / 10 秒 = 12fps → 升帧到 24fps 才是真正的 10 秒。
-    没接原声、或算出来不像任何常见帧率，就按 24fps 处理（返回 VIDEO_FPS）。
+    IMAGE 批次本身不携带帧率，因此无音频时应把加载视频节点的 FPS 输出接到
+    source_fps。这里绝不重采样源帧，只确定时间轴与输出封装帧率。
     """
+    try:
+        explicit = float(requested_fps or 0.0)
+    except (TypeError, ValueError):
+        explicit = 0.0
     wf = source_audio.get("waveform") if isinstance(source_audio, dict) else None
-    if wf is None:
-        return float(VIDEO_FPS), None
-    sr = int(source_audio.get("sample_rate", 32000) or 32000)
-    dur = float(wf.shape[-1]) / float(sr)
-    if dur <= 0.2 or int(n_frames) < 5:
-        return float(VIDEO_FPS), dur
-    est = float(n_frames) / dur
-    best = min(_SOURCE_FPS_CANDIDATES, key=lambda f: abs(f - est))
-    if abs(best - est) / best <= tol:
-        return float(best), dur
+    sr = int(source_audio.get("sample_rate", 32000) or 32000) if isinstance(source_audio, dict) else 32000
+    dur = (float(wf.shape[-1]) / float(sr)) if wf is not None and sr > 0 else None
+    if 1.0 <= explicit <= 120.0:
+        return explicit, dur
+    if dur and dur > 0.2 and int(n_frames) >= 5:
+        estimate = float(n_frames) / dur
+        if 1.0 <= estimate <= 120.0:
+            return estimate, dur
     return float(VIDEO_FPS), dur
-
-
-def _resample_to_24(frames, src_fps, dst_fps=float(VIDEO_FPS)):
-    """按时间轴把源片重采样到 dst_fps（最近邻取样，返回新张量）。
-
-    只改帧数，不改时长：12fps 120 帧（10 秒）→ 24fps 240 帧（还是 10 秒）。
-    """
-    n = int(frames.shape[0])
-    target = max(5, int(round(n * float(dst_fps) / float(src_fps))))
-    pos = torch.arange(target, dtype=torch.float64) * (float(src_fps) / float(dst_fps))
-    idx = pos.floor().clamp_(0, n - 1).long()
-    return frames.index_select(0, idx)
 
 
 def _cache_source(frames, max_gb, tag=None):
@@ -1675,7 +1664,7 @@ def _crop_audio_frames(audio, keep_frames, fps=VIDEO_FPS):
     return {"waveform": wf[..., :n], "sample_rate": sr}
 
 
-def _decode_chunk(vae, audio_vae, samples, chunk, sample_decode=None, skip_audio=True):
+def _decode_chunk(vae, audio_vae, samples, chunk, sample_decode=None, skip_audio=True, fps=VIDEO_FPS):
     """解码一个「解码块」：切 latent → 解码 → 丢掉块首的上下文帧。
 
     块首多解了 34 帧（2 个 17 帧组）前文，是因为 VAE 时序因果：从中间直接解开头会灰掉。
@@ -1699,11 +1688,11 @@ def _decode_chunk(vae, audio_vae, samples, chunk, sample_decode=None, skip_audio
     if drop:
         image = image[drop:]
     if audio is not None and audio.get("waveform") is not None:
-        audio = _crop_audio_frames(audio, image.shape[0])
+        audio = _crop_audio_frames(audio, image.shape[0], fps=fps)
         if drop:
             sr = int(audio.get("sample_rate", 32000))
             wf = audio["waveform"]
-            x0 = int(round(drop / float(VIDEO_FPS) * sr))
+            x0 = int(round(drop / float(fps or VIDEO_FPS) * sr))
             audio = dict(audio)
             audio["waveform"] = wf[..., x0:]
     if image.shape[0] > keep:
@@ -1804,8 +1793,9 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                             "选「使用原声」时完全不使用它（latent 音频不解码），可以留空，"
                             "省一个音频 VAE 的加载与显存。"),
                 io.Image.Input("source_video",
-                    tooltip="源视频帧（IMAGE 批次，按 24fps 解释）。用「加载视频 / GetVideoComponents」接入；"
-                            "源片不是 24fps 请先转码，否则时长会对不上"),
+                    tooltip="源视频帧（IMAGE 批次）。用「加载视频 / GetVideoComponents」接入；帧率由 source_fps 输入或原声时长确定。"),
+                io.Float.Input("source_fps", default=0.0, min=0.0, max=120.0, step=0.001,
+                    tooltip="源视频 FPS（推荐连接 GetVideoComponents 的 FPS 输出）。0=自动按同片原声时长估算；没有原声时回退 24。"),
                 io.Audio.Input("source_audio", optional=True,
                     tooltip="源视频原声（与源视频同一条时间轴）。「声音来源=使用原声」时用它按帧号切片落盘；"
                             "无论哪种模式，源音频都**不参与参考编码**"),
@@ -1859,7 +1849,7 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
 
     @classmethod
     def execute(cls, source_video, video_desc="", image_desc="", story_name=DEFAULT_OUT_PREFIX,
-                manager_settings="", ref_images=None, source_audio=None, ref_audio=None,
+                manager_settings="", ref_images=None, source_audio=None, source_fps=0.0, ref_audio=None,
                 model=None, clip=None, vae=None, audio_vae=None) -> io.NodeOutput:
         """整片一次采样：按窗口切 latent，逐窗口预测后在重叠区按斜坡混合。
 
@@ -1883,7 +1873,7 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
 
         frames_all = _as_4d(source_video)
         if frames_all is None or int(frames_all.shape[0]) < 5:
-            raise ValueError("「源视频」为空或不足 5 帧：请把视频（IMAGE 批次，24fps 解释）接进来")
+            raise ValueError("「源视频」为空或不足 5 帧：请把视频 IMAGE 批次接进来")
         if model is None or clip is None or vae is None:
             raise ValueError("必须连接「主模型 + CLIP + 视觉VAE」才能生成")
         source_audio = _as_audio_dict(source_audio)
@@ -1935,19 +1925,14 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
         if src_is_u8:
             frames_all = None
 
-        # 模型时间轴固定按 24fps 解释帧数；源片不是 24fps 就按「原声真实时长」反推帧率并升帧，
-        # 否则 12fps 的 10 秒视频（120 帧）会被当成 5 秒，和 10 秒的原声完全对不上。
-        src_fps, audio_dur = _detect_source_fps(total_src, source_audio)
-        if abs(src_fps - float(VIDEO_FPS)) > 0.01:
-            n_before = total_src
-            frames_src = _resample_to_24(frames_src, src_fps)
-            total_src = int(frames_src.shape[0])
-            _log.log(f"[JZL-{TAG}] 源片帧率 {src_fps:g}fps"
-                  f"（{n_before} 帧 / 原声 {audio_dur:.2f} 秒）→ 已升帧到 {VIDEO_FPS}fps："
-                  f"{total_src} 帧 = {total_src / float(VIDEO_FPS):.2f} 秒（时长不变）")
-        elif audio_dur is not None:
-            _log.log(f"[JZL-{TAG}] 源片帧率：{total_src} 帧 / 原声 {audio_dur:.2f} 秒"
-                  f" ≈ {total_src / max(audio_dur, 1e-6):.1f}fps → 按 {VIDEO_FPS}fps 处理")
+        # 保留源帧序列，不升/降帧。source_fps 显式输入优先；未接时用同片原声时长估算。
+        src_fps, audio_dur = _detect_source_fps(total_src, source_audio, requested_fps=source_fps)
+        src_duration = total_src / float(src_fps)
+        _log.log(f"[JZL-{TAG}] 源片时间轴：{total_src} 帧 @ {src_fps:.6g}fps = {src_duration:.3f} 秒"
+              + (f"｜原声 {audio_dur:.3f} 秒" if audio_dur is not None else ""))
+        if audio_dur is not None and abs(audio_dur - src_duration) > max(0.5, 2.0 / src_fps):
+            _log.log(f"[JZL-{TAG}] ⚠️ 源视频与原声时长相差 {abs(audio_dur - src_duration):.3f} 秒；"
+                  "请确认 source_fps 与视频、音频来自同一素材。")
 
         if str(aspect_ratio).startswith("跟随源片"):
             width, height = _canvas_for_ratio(src_w, src_h, megapixels)
@@ -1956,7 +1941,7 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
 
         # 窗口：每段时长 = 单个窗口一次生成的长度；整片按 17 帧网格切窗口
         dur_lo, _dur_hi, _dur_desc = _parse_duration_spec(gp["segment"])
-        window_frames = int(_resolve_length(dur_lo))
+        window_frames = int(_resolve_length(dur_lo, fps=src_fps))
         overlap = _resolve_overlap(int(seam_cfg["window"]), window_frames, True)
         total_aligned = align_frame_count(total_src)
         windows = _win.plan_windows(total_aligned, window_frames, overlap)
@@ -1996,7 +1981,7 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
 
         _sep_line()
         _log.key(f"[JZL-{TAG}]   源片 {src_w}×{src_h}｜{total_src} 帧 = "
-                 f"{total_src / float(VIDEO_FPS):.2f} 秒 @{VIDEO_FPS}fps"
+                 f"{total_src / src_fps:.2f} 秒 @{src_fps:.6g}fps"
                  f"  →  成片 {width}×{height}｜{len(windows)} 段 × 上限 {window_frames} 帧"
                  f"（重叠 {overlap}）")
         # 视频帧数按 24fps 解释；用「原声时长」做交叉校验 —— 两者对不上就说明接进来的视频
@@ -2006,10 +1991,10 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
             _sr = int((source_audio or {}).get("sample_rate", 32000) or 32000)
             if _wf is not None:
                 _aud_s = float(_wf.shape[-1]) / float(_sr)
-                _vid_s = total_src / float(VIDEO_FPS)
+                _vid_s = total_src / src_fps
                 if abs(_aud_s - _vid_s) > 0.5:
                     _log.log(f"[JZL-{TAG}] ⚠️ 视频与原声长度不一致：视频 {_vid_s:.2f} 秒"
-                          f"（{total_src} 帧 @24fps），原声 {_aud_s:.2f} 秒"
+                          f"（{total_src} 帧 @{src_fps:.6g}fps），原声 {_aud_s:.2f} 秒"
                           f"（差 {abs(_aud_s - _vid_s):.2f} 秒）。\n"
                           f"    常见原因：①「加载视频」的 fps 设错（把 30fps 视频当 24fps 载入会变长/变短）；"
                           f"② 接进来的是多条视频拼起来的；③ 选错文件。"
@@ -2069,7 +2054,7 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                         ref_audios=([ref_audio_enc] if ref_audio_enc is not None else []),
                         ref_image_size="match", ref_scale=ref_scale,
                         slot_names=ref_names, probe=None, defer=jobs[(cw, ch)],
-                    video_shrink=video_shrink, vision_shrink=vision_shrink)
+                    ref_video_fps=src_fps, video_shrink=video_shrink, vision_shrink=vision_shrink)
                 _done_win += 1
                 _log.log(f"[JZL-{TAG}]   参考素材 第 {_done_win}/{_n_win_total} 段编码完成"
                       f"（{cw}x{ch}｜参考 {ref_n_last} 帧）｜耗时 {_fmt_secs(time.time() - _t_one)}")
@@ -2151,7 +2136,7 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
         _emit_ui(jzl_swap_seed=[str(seed_i)])
         ws1 = _win.WindowSet(windows, conds[(width, height)], total_aligned)
         conditioning = _win.windowed_conditioning(ws1)
-        latent, _frames = _empty_av_latent(width, height, total_aligned)
+        latent, _frames = _empty_av_latent(width, height, total_aligned, fps=src_fps)
         _free_before_sampling()
         _hdr(f"开始采样…（{len(windows)} 段逐段预测后混合；每步要算全部 {len(windows)} 段，"
              f"进度会一格一格走，请耐心等待！）")
@@ -2217,16 +2202,16 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                 if n <= 0:
                     continue
                 image, chunk_audio = _decode_chunk(vae, audio_vae_eff, samples, ch, sample_decode,
-                                                   skip_audio=skip_model_audio)
+                                                   skip_audio=skip_model_audio, fps=src_fps)
                 image = image[:n]
                 if use_model_audio:
-                    audio = _crop_audio_frames(chunk_audio, n)
+                    audio = _crop_audio_frames(chunk_audio, n, fps=src_fps)
                 elif keep_original_audio:
-                    audio = _slice_audio(cut_audio, int(ch["frame_start"]), n)
+                    audio = _slice_audio(cut_audio, int(ch["frame_start"]), n, fps=src_fps)
                 else:
                     audio = None
                 path = _save_segment_mp4(image, audio, out_dir, i + 1, story_name=safe_story,
-                                         counter=counter0 + i, batch=batch)
+                                         counter=counter0 + i, batch=batch, fps=src_fps)
                 out_files.append(path)
                 total_out += n
                 _log.log(f"[JZL-{TAG}]   第 {i + 1}/{len(chunks)} 块已落盘：{path}"
@@ -2259,9 +2244,9 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
             offset = 0
 
             if use_model_audio:
-                audio = _slice_audio(audio, offset, total_out)
+                audio = _slice_audio(audio, offset, total_out, fps=src_fps)
             elif keep_original_audio:
-                audio = _slice_audio(cut_audio, offset, total_out)
+                audio = _slice_audio(cut_audio, offset, total_out, fps=src_fps)
             else:
                 audio = None
 
@@ -2276,9 +2261,9 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                 for i, (a, b) in enumerate(pieces):
                     piece_audio = None
                     if audio is not None and audio.get("waveform") is not None:
-                        piece_audio = _slice_audio(audio, a, b - a)
+                        piece_audio = _slice_audio(audio, a, b - a, fps=src_fps)
                     path = _save_segment_mp4(image[a:b], piece_audio, out_dir, i + 1,
-                                             story_name=safe_story, counter=counter0 + i, batch=batch)
+                                             story_name=safe_story, counter=counter0 + i, batch=batch, fps=src_fps)
                     out_files.append(path)
                     _log.log(f"[JZL-{TAG}] 分段 {i + 1}/{len(pieces)} 已落盘：{path}"
                           f"（{b - a} 帧）")
@@ -2286,7 +2271,7 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
                 lbl = f"{batch}次生成成片"
                 only = _save_segment_mp4(image, audio, out_dir, 0, story_name=safe_story,
                                          counter=_next_counter(out_dir, f"{safe_story}_{lbl}"),
-                                         batch=batch, label=lbl)
+                                         batch=batch, label=lbl, fps=src_fps)
                 out_files = [only]
                 _log.log(f"[JZL-{TAG}] 成片已落盘：{only}")
 
@@ -2299,8 +2284,8 @@ class JZL_MiniMaxCharacterSwap(io.ComfyNode):
             _log.log(f"[JZL-{TAG}] ⚠️ 无法把落盘文件包成 VIDEO 输出：{_ve}")
 
         _log.log(f"[JZL-{TAG}] ─────────────────────────────────────────────")
-        _log.log(f"[JZL-{TAG}] 成片合计 {total_out} 帧 = {total_out / float(VIDEO_FPS):.2f} 秒"
-              f"（源片 {total_src} 帧 = {total_src / float(VIDEO_FPS):.2f} 秒"
+        _log.log(f"[JZL-{TAG}] 成片合计 {total_out} 帧 = {total_out / src_fps:.2f} 秒 @{src_fps:.6g}fps"
+              f"（源片 {total_src} 帧 = {total_src / src_fps:.2f} 秒"
               f"，{len(windows)} 个窗口一次采样"
               + (f"｜{len(chunks)} 块解码" if grouped else "") + "）")
         if grouped or len(out_files) > 1:
@@ -2372,6 +2357,8 @@ class JZL_MiniMaxVideoEdit(JZL_MiniMaxCharacterSwap):
                     tooltip="接「JZL - 📥 MiniMax 素材加载」的输出。\n"
                             "视频1 → 要编辑的源视频（同槽位的音轨 → 源原声）；图片 1~9 → 替换/编辑用的定妆图。\n"
                             "（内部已完成 ref2va参考总线（解包），不需要再单独接解包节点）"),
+                io.Float.Input("source_fps", default=0.0, min=0.0, max=120.0, step=0.001,
+                    tooltip="源视频 FPS；可连接对应加载节点的 FPS 输出。0=自动按同片原声时长估算；无原声时回退 24。"),
                 io.String.Input("story_name", default=DEFAULT_VIDEO_EDIT_OUT_PREFIX, display_name="分段输出",
                     tooltip="文件名前缀，格式「文件夹/视频名称」，例如 视频/视频编辑 → "
                             "落盘到 output/视频/ 下，文件名以 视频编辑 开头。（在「🎬 生成视频管理」面板里修改）"),
@@ -2398,7 +2385,7 @@ class JZL_MiniMaxVideoEdit(JZL_MiniMaxCharacterSwap):
 
     @classmethod
     def execute(cls, bus=None, video_desc="", image_desc="",
-                story_name=DEFAULT_VIDEO_EDIT_OUT_PREFIX, manager_settings="",
+                story_name=DEFAULT_VIDEO_EDIT_OUT_PREFIX, manager_settings="", source_fps=0.0,
                 model=None, clip=None, vae=None, audio_vae=None) -> io.NodeOutput:
         # 整段流程复用父类（1:1 同一套实现）；把日志标签临时切成「视频编辑」，
         # 否则这个节点跑起来满屏都是「人物替换」，排障时容易看错节点。
@@ -2420,7 +2407,7 @@ class JZL_MiniMaxVideoEdit(JZL_MiniMaxCharacterSwap):
                 source_video=source_video, video_desc=video_desc, image_desc=image_desc,
                 story_name=story_name, manager_settings=manager_settings,
                 ref_images=ref_images, source_audio=source_audio,
-                ref_audio=ref_audio,
+                ref_audio=ref_audio, source_fps=source_fps,
                 model=model, clip=clip, vae=vae, audio_vae=audio_vae)
         finally:
             TAG = _saved_tag
