@@ -475,8 +475,8 @@ class JZL_MiniMaxH3MediaLoader:
             },
         }
 
-    RETURN_TYPES = (BUS_TYPE,)
-    RETURN_NAMES = ("ref2va参考总线",)
+    RETURN_TYPES = (BUS_TYPE, "FLOAT")
+    RETURN_NAMES = ("ref2va参考总线", "源视频FPS")
     FUNCTION = "load"
     CATEGORY = "JZL/MiniMax"
     OUTPUT_NODE = False
@@ -506,6 +506,7 @@ class JZL_MiniMaxH3MediaLoader:
         bus = {key: None for key in BUS_KEYS}
         report = {"image": [0, 0], "audio": [0, 0], "video": [0, 0]}  # [载入数, 启用数]
         errors = []
+        source_fps = 0.0
 
         # 参考图 → ref_image_0..8（只取布局里启用的前 N 个；整块隐藏则全部留空）
         if not hidden["image"]:
@@ -539,6 +540,8 @@ class JZL_MiniMaxH3MediaLoader:
                     bus["ref_video_%d" % i] = load_video_frames(
                         path, force_rate=item["force_rate"], skip=item["skip"],
                         width=item["width"], height=item["height"], cap=item["cap"])
+                    if source_fps <= 0:
+                        source_fps = video_effective_rate(path, item["force_rate"])
                     report["video"][0] += 1
                 except Exception as exc:
                     errors.append("视频%d：%s" % (i + 1, exc))
@@ -590,7 +593,7 @@ class JZL_MiniMaxH3MediaLoader:
 
         info = summary if not errors else summary + " 丨 异常 %d" % len(errors)
         return {"ui": {"media_info": [info], "media_errors": [errors[:10]]},
-                "result": (bus,)}
+                "result": (bus, source_fps)}
 
 
 NODE_CLASS_MAPPINGS = {"JZL_MiniMaxH3MediaLoader": JZL_MiniMaxH3MediaLoader}
