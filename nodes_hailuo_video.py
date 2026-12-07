@@ -46,12 +46,12 @@ class JZL_HailuoH3VideoParams:
             }
         }
 
-    RETURN_TYPES = ("INT", "INT", "INT", "FLOAT")
-    RETURN_NAMES = ("Width", "Height", "Frames", "参考图放大系数")
+    RETURN_TYPES = ("INT", "INT", "INT", "FLOAT", "FLOAT")
+    RETURN_NAMES = ("Width", "Height", "Frames", "参考图放大系数", "FPS")
     FUNCTION = "process"
     CATEGORY = "JZL/MiniMax"
 
-    def process(self, aspect_ratio, megapixels, multiple, frames_display, duration, scale_factor):
+    def process(self, aspect_ratio, megapixels, multiple, frames_display, duration, fps, scale_factor):
         # ── 分辨率：官方 ResolutionSelector 公式 ──
         w_ratio, h_ratio = ASPECT_RATIOS.get(aspect_ratio, (16, 9))
         total_pixels = megapixels * 1024 * 1024
@@ -59,11 +59,12 @@ class JZL_HailuoH3VideoParams:
         safe_w = round(w_ratio * scale / multiple) * multiple
         safe_h = round(h_ratio * scale / multiple) * multiple
 
-        # ── 时长 → 帧数换算（MiniMax H3 固定 24fps，吸附 17k+5 网格） ──
-        base = max(5, round(duration * 24))
+        # ── 时长 × 目标 FPS → 帧数，吸附 17k+5 网格 ──
+        fps = float(fps or 24.0)
+        base = max(5, round(duration * fps))
         safe_len = base + (5 - (base % 17)) % 17
 
-        return (safe_w, safe_h, safe_len, scale_factor)
+        return (safe_w, safe_h, safe_len, scale_factor, fps)
 
 
 class JZL_HailuoH3VideoParamsPro:
@@ -96,12 +97,12 @@ class JZL_HailuoH3VideoParamsPro:
             }
         }
 
-    RETURN_TYPES = ("INT", "INT", "INT", "FLOAT", "FLOAT")
-    RETURN_NAMES = ("Width", "Height", "Frames", "参考图放大系数", "二采放大倍数")
+    RETURN_TYPES = ("INT", "INT", "INT", "FLOAT", "FLOAT", "FLOAT")
+    RETURN_NAMES = ("Width", "Height", "Frames", "参考图放大系数", "二采放大倍数", "FPS")
     FUNCTION = "process"
     CATEGORY = "JZL/MiniMax"
 
-    def process(self, aspect_ratio, megapixels, multiple, frames_display, duration, scale_factor, upscale_scale):
+    def process(self, aspect_ratio, megapixels, multiple, frames_display, duration, fps, scale_factor, upscale_scale):
         # ── 分辨率：官方 ResolutionSelector 公式 ──
         w_ratio, h_ratio = ASPECT_RATIOS.get(aspect_ratio, (16, 9))
         total_pixels = megapixels * 1024 * 1024
@@ -109,8 +110,9 @@ class JZL_HailuoH3VideoParamsPro:
         safe_w = round(w_ratio * scale / multiple) * multiple
         safe_h = round(h_ratio * scale / multiple) * multiple
 
-        # ── 时长 → 帧数换算（MiniMax H3 固定 24fps，吸附 17k+5 网格） ──
-        base = max(5, round(duration * 24))
+        # ── 时长 × 目标 FPS → 帧数，吸附 17k+5 网格 ──
+        fps = float(fps or 24.0)
+        base = max(5, round(duration * fps))
         safe_len = base + (5 - (base % 17)) % 17
 
-        return (safe_w, safe_h, safe_len, scale_factor, upscale_scale)
+        return (safe_w, safe_h, safe_len, scale_factor, upscale_scale, fps)
