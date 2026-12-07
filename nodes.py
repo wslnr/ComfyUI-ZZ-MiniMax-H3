@@ -95,7 +95,11 @@ class JZL_MiniMaxH3ReferenceToVideo(io.ComfyNode):
                 io.Int.Input("width", default=1344, min=32, max=nodes.MAX_RESOLUTION, step=32),
                 io.Int.Input("height", default=768, min=32, max=nodes.MAX_RESOLUTION, step=32),
                 io.Int.Input("length", default=124, min=5, max=3600, step=17,
-                    tooltip="24fps 帧数，吸附到模型 17k+5 网格（124 ≈ 5s，训练区间约 124-362）"),
+                    tooltip="帧数，吸附到模型 17k+5 网格"),
+                io.Float.Input("fps", default=24.0, min=1.0, max=120.0, step=0.001,
+                    tooltip="目标播放 FPS；默认 24。决定 AV latent 音频时长，不改变视频 17k+5 帧对齐。"),
+                io.Float.Input("fps", default=24.0, min=1.0, max=120.0, step=0.001,
+                    tooltip="目标播放 FPS；不接视频时可手动指定，默认 24。决定音频时长与参考帧时间戳，不改变 17k+5 对齐规则。"),
                 io.Combo.Input("ref_image_size", options=["match", "max"], default="match",
                     tooltip="参考图尺寸策略。match=按生成画布像素面积等比缩小；max=短边对齐 2048，身份保真度最高但更慢。参考 token 参与每个采样步，max 可能慢数倍。"),
                 io.Float.Input("ref_scale", display_name="参考值放大", default=1.0, min=1.0, max=5.0, step=0.1,
@@ -106,7 +110,7 @@ class JZL_MiniMaxH3ReferenceToVideo(io.ComfyNode):
                         prefix="ref_image_", min=0, max=9)),
                 io.Autogrow.Input("ref_videos", optional=True,
                     template=io.Autogrow.TemplatePrefix(
-                        input=io.Image.Input("ref_video", tooltip="24fps 参考视频帧（2-15s）"),
+                        input=io.Image.Input("ref_video", tooltip="参考视频帧（2-15s；时间戳按 fps 输入计算）"),
                         prefix="ref_video_", min=0, max=3)),
                 io.Autogrow.Input("ref_video_audios", optional=True,
                     template=io.Autogrow.TemplatePrefix(
@@ -131,9 +135,10 @@ class JZL_MiniMaxH3ReferenceToVideo(io.ComfyNode):
         return z, z.shape[-1]
 
     @classmethod
-    def execute(cls, clip, vae, audio_vae, prompt, width, height, length, ref_image_size="match",
+    def execute(cls, clip, vae, audio_vae, prompt, width, height, length, fps=FPS, ref_image_size="match",
                 ref_scale=1.0, ref_images=None, ref_videos=None, ref_video_audios=None, ref_audios=None) -> io.NodeOutput:
-        latent, frame_count = _empty_av_latent(width, height, length)
+        fps = float(fps or FPS)
+        latent, frame_count = _empty_av_latent(width, height, length, fps=fps)
 
         ref_items = []   # for the tokenizer presentation, in request order
         ref_blocks = []  # for the DiT payload, same order
@@ -173,7 +178,7 @@ class JZL_MiniMaxH3ReferenceToVideo(io.ComfyNode):
                 frames = frames[:frame_count]
             n = frames.shape[0]
             if n < 5:
-                raise ValueError("MiniMax H3 reference videos need at least 5 frames (~0.2s at 24 fps)")
+                raise ValueError("MiniMax H3 reference videos need at least 5 frames")
             while n % 17 != 5:
                 n -= 1
             frames = frames[:n]
@@ -184,10 +189,11 @@ class JZL_MiniMaxH3ReferenceToVideo(io.ComfyNode):
                 # the soundtrack gets its own <Audio j> label, emitted before <Video k>
                 ref_items.append({"type": "audio"})
             # Qwen sees the video at 2 fps with timestamps
-            sample_idx = list(range(0, frames.shape[0], FPS // 2))
+            stride = max(1, int(round(fps / 2.0)))
+            sample_idx = list(range(0, frames.shape[0], stride))
             qwen_frames = frames[sample_idx]
             ref_items.append({"type": "video", "data": qwen_frames,
-                              "timestamps": [i / 2.0 for i in range(len(sample_idx))]})
+                              "timestamps": [i * stride / fps for i in range(len(sample_idx))]})
             ref_blocks.append({"kind": "video_audio" if ref_audio_t else "video",
                                "latent_t": z.shape[2], "latent_h": ch // 16, "latent_w": cw // 16,
                                "ref_audio_t": ref_audio_t, "latent": z, "audio_latent": audio_latent})
@@ -229,6 +235,8 @@ class JZL_MiniMaxH3ReferenceToVideo2(io.ComfyNode):
                 io.Int.Input("height", default=768, min=32, max=nodes.MAX_RESOLUTION, step=32),
                 io.Int.Input("length", default=124, min=5, max=3600, step=17,
                     tooltip="24fps 帧数，吸附到模型 17k+5 网格（124 ≈ 5s，训练区间约 124-362）"),
+                io.Float.Input("fps", default=24.0, min=1.0, max=120.0, step=0.001,
+                    tooltip="目标播放 FPS；不接视频时可手动指定，默认 24。决定音频时长与参考帧时间戳，不改变 17k+5 对齐规则。"),
                 io.Combo.Input("ref_image_size", options=["match", "max"], default="match",
                     tooltip="参考图尺寸策略。match=按生成画布像素面积等比缩小；max=短边对齐 2048，身份保真度最高但更慢。参考 token 参与每个采样步，max 可能慢数倍。"),
                 io.Float.Input("ref_scale", display_name="参考值放大", default=1.0, min=1.0, max=5.0, step=0.1,
@@ -256,7 +264,7 @@ class JZL_MiniMaxH3ReferenceToVideo2(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, clip, vae, audio_vae, prompt, width, height, length, ref_image_size="match",
+    def execute(cls, clip, vae, audio_vae, prompt, width, height, length, fps=FPS, ref_image_size="match",
                 ref_scale=1.0,
                 ref_image_0=None, ref_image_1=None, ref_image_2=None, ref_image_3=None,
                 ref_image_4=None, ref_image_5=None, ref_image_6=None, ref_image_7=None, ref_image_8=None,
@@ -291,7 +299,7 @@ class JZL_MiniMaxH3ReferenceToVideo2(io.ComfyNode):
                 ref_audios[name] = v
 
         return JZL_MiniMaxH3ReferenceToVideo.execute(
-            clip, vae, audio_vae, prompt, width, height, length,
+            clip, vae, audio_vae, prompt, width, height, length, fps=fps,
             ref_image_size=ref_image_size, ref_scale=ref_scale,
             ref_images=ref_images, ref_videos=ref_videos,
             ref_video_audios=ref_video_audios, ref_audios=ref_audios)
@@ -447,9 +455,9 @@ class JZL_MiniMaxH3ImageToVideoDual(io.ComfyNode):
         )
 
     @classmethod
-    def _encode(cls, clip, vae, prompt, width, height, length, first_frame, last_frame):
+    def _encode(cls, clip, vae, prompt, width, height, length, first_frame, last_frame, fps=FPS):
         """复刻官方 MiniMaxH3ImageToVideo 的编码逻辑。"""
-        latent, frame_count = _empty_av_latent(width, height, length)
+        latent, frame_count = _empty_av_latent(width, height, length, fps=fps)
 
         images = []
         keyframes = []
@@ -475,14 +483,15 @@ class JZL_MiniMaxH3ImageToVideoDual(io.ComfyNode):
         return cond, latent
 
     @classmethod
-    def execute(cls, clip, vae, prompt, width, height, length,
+    def execute(cls, clip, vae, prompt, width, height, length, fps=FPS,
                 first_frame=None, last_frame=None, upscale_scale=1.0) -> io.NodeOutput:
-        cond, latent = cls._encode(clip, vae, prompt, width, height, length, first_frame, last_frame)
+        fps = float(fps or FPS)
+        cond, latent = cls._encode(clip, vae, prompt, width, height, length, first_frame, last_frame, fps=fps)
 
         if upscale_scale > 1.0:
             w2 = max(CANVAS_MULTIPLE, round(width * upscale_scale / CANVAS_MULTIPLE) * CANVAS_MULTIPLE)
             h2 = max(CANVAS_MULTIPLE, round(height * upscale_scale / CANVAS_MULTIPLE) * CANVAS_MULTIPLE)
-            cond2, _ = cls._encode(clip, vae, prompt, w2, h2, length, first_frame, last_frame)
+            cond2, _ = cls._encode(clip, vae, prompt, w2, h2, length, first_frame, last_frame, fps=fps)
         else:
             cond2 = cond
 
